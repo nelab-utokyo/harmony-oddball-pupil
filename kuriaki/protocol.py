@@ -12,11 +12,10 @@ import numpy as np
 
 
 RATE = 192_000
+STIMULUS_COUNT = 8
 TONE_SAMPLES = 19_200
 RAMP_SAMPLES = 960
-ISI_SAMPLES = 316_800
 ROLES = ('standard1', 'standard2', 'standard3', 'deviant')
-SPL_TOLERANCE_DB = 0.5
 CLICK_OFFSETS_S = (0.05, 0.187, 0.361, 0.599, 0.887, 1.151, 1.333)
 CLICK_WIDTH_S = 0.002
 CLICK_DURATION_S = 1.5
@@ -28,12 +27,23 @@ SPACINGS = (
 
 
 @dataclass(frozen=True)
+class Timing:
+    blocks: int
+    habituation_samples: int
+    isi_samples: int
+    lead_samples: int
+    tail_samples: int
+    inter_block_samples: int
+
+
+@dataclass(frozen=True)
 class Segment:
     phase: str
     samples: int
     block: int | None = None
     trial_in_block: int | None = None
     role: int | None = None
+    wav: str | None = None
 
     @property
     def trial(self) -> int | None:
@@ -49,10 +59,14 @@ class Stimulus:
     samples: np.ndarray
 
 
-def build_plan(seed: int) -> list[Segment]:
+def build_plan(seed: int, names: list[str], timing: Timing) -> list[Segment]:
+    if len(names) != STIMULUS_COUNT or len({name.casefold() for name in names}) != STIMULUS_COUNT:
+        raise ValueError(f'Expected {STIMULUS_COUNT} distinct stimulus WAVs')
+    candidates = sorted(names)
     rng = random.Random(seed)
-    plan = [Segment('habituation', 300 * RATE)]
-    for block in range(1, 6):
+    plan = [Segment('habituation', timing.habituation_samples)] if timing.habituation_samples else []
+    for block in range(1, timing.blocks + 1):
+        block_wavs = rng.sample(candidates, len(ROLES))
         gaps = list(rng.choice(SPACINGS))
         rng.shuffle(gaps)
         standards = [0] * 30 + [1] * 30 + [2] * 30
@@ -66,14 +80,24 @@ def build_plan(seed: int) -> list[Segment]:
             if gap_index < 10:
                 roles.append(3)
 
-        plan.append(Segment('block_lead', 5 * RATE, block))
+        if timing.lead_samples:
+            plan.append(Segment('block_lead', timing.lead_samples, block))
         for position, role in enumerate(roles, 1):
-            plan.append(Segment('tone', TONE_SAMPLES, block, position, role))
-            plan.append(Segment('isi', ISI_SAMPLES, block, position))
-        plan.append(Segment('block_tail', 5 * RATE, block))
-        if block < 5:
-            plan.append(Segment('rest', 60 * RATE, block))
+            plan.append(Segment('tone', TONE_SAMPLES, block, position, role, block_wavs[role]))
+            plan.append(Segment('isi', timing.isi_samples, block, position))
+        if timing.tail_samples:
+            plan.append(Segment('block_tail', timing.tail_samples, block))
+        if block < timing.blocks and timing.inter_block_samples:
+            plan.append(Segment('rest', timing.inter_block_samples, block))
     return plan
+
+
+def block_stimuli(plan: list[Segment]) -> dict[int, dict[str, str]]:
+    blocks = {}
+    for segment in plan:
+        if segment.phase == 'tone' and segment.role is not None:
+            blocks.setdefault(segment.block, {})[ROLES[segment.role]] = segment.wav
+    return blocks
 
 
 def load_stimulus(path: Path) -> Stimulus:
@@ -113,7 +137,8 @@ def voltage_wave(stimulus: Stimulus, gain: object, ceiling: float) -> np.ndarray
     return voltage
 
 
-def validate_calibration(profile: dict, stimuli: list[Stimulus], target: float, channel: str) -> list[np.ndarray]:
+def validate_calibration(profile: dict, stimuli: list[Stimulus], target: float, channel: str,
+                         tolerance_db: float) -> dict[str, np.ndarray]:
     target = number(target, 'target SPL')
     if not isinstance(profile, dict) or profile.get('target_spl_db') != target:
         raise ValueError('Calibration target SPL does not match the requested target')
@@ -122,17 +147,32 @@ def validate_calibration(profile: dict, stimuli: list[Stimulus], target: float, 
     ceiling = number(profile.get('max_peak_v'), 'max_peak_v', maximum=10)
     entries = profile.get('stimuli')
     if not isinstance(entries, dict) or set(entries) != {stimulus.name for stimulus in stimuli}:
-        raise ValueError('Calibration must cover exactly the four selected WAV files')
-    output = []
+        raise ValueError('Calibration must cover exactly the stimulus candidate WAVs')
+    output = {}
     for stimulus in stimuli:
         row = entries[stimulus.name]
         if not isinstance(row, dict) or row.get('sha256') != stimulus.sha256:
             raise ValueError(f'{stimulus.name}: calibration WAV hash does not match')
         measured = number(row.get('measured_spl_db'), f'{stimulus.name} measured SPL')
-        if abs(measured - target) > SPL_TOLERANCE_DB:
-            raise ValueError(f'{stimulus.name}: measured SPL differs by more than {SPL_TOLERANCE_DB:g} dB')
-        output.append(voltage_wave(stimulus, row.get('volts_per_full_scale'), ceiling))
+        if abs(measured - target) > tolerance_db:
+            raise ValueError(f'{stimulus.name}: measured SPL differs by more than {tolerance_db:g} dB')
+        output[stimulus.name] = voltage_wave(stimulus, row.get('volts_per_full_scale'), ceiling)
     return output
+
+
+def pilot_output(stimuli: list[Stimulus], peak_v: object, channel: str, *,
+                 amplitude_multiplier: object) -> tuple[dict[str, np.ndarray], dict]:
+    peak_v = number(peak_v, 'pilot.peak_v', maximum=10)
+    multiplier = number(amplitude_multiplier, 'pilot.amplitude_multiplier')
+    output_peak_v = number(peak_v * multiplier, 'pilot.peak_v * pilot.amplitude_multiplier', maximum=10)
+    source_peak = max(float(np.max(np.abs(stimulus.samples))) for stimulus in stimuli)
+    output = {stimulus.name: (stimulus.samples / source_peak) * output_peak_v for stimulus in stimuli}
+    levels = {'base_peak_v': peak_v, 'amplitude_multiplier': multiplier, 'max_peak_v': output_peak_v,
+              'daq_channel': channel, 'volts_per_full_scale': output_peak_v / source_peak,
+              'stimuli': {stimulus.name: {'sha256': stimulus.sha256,
+                                        'peak_v': float(np.max(np.abs(output[stimulus.name])))}
+                          for stimulus in stimuli}}
+    return output, levels
 
 
 def sync_wave(peak_v: float) -> np.ndarray:

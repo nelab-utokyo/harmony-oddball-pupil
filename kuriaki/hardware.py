@@ -14,7 +14,7 @@ from .protocol import RATE, Segment
 def output_chunks(segments, waveforms, chunk_samples):
     silence = np.zeros(chunk_samples, dtype=np.float64)
     for segment in segments:
-        wave = None if segment.role is None else waveforms[segment.role]
+        wave = None if segment.wav is None else waveforms[segment.wav]
         if wave is not None and len(wave) != segment.samples:
             raise ValueError(f'{segment.phase}: waveform length does not match the planned samples')
         for start in range(0, segment.samples, chunk_samples):
@@ -118,9 +118,9 @@ def zero_output(channel):
 
 
 class Recorder:
-    def __init__(self, args):
+    def __init__(self, args, output: Path):
         self.args = args
-        self.path = Path(args[-1])
+        self.path = output
         self.log_path = self.path.with_suffix('.ffmpeg.log')
         self.progress_path = self.path.with_suffix('.ffmpeg.progress')
         self.last_size = 0

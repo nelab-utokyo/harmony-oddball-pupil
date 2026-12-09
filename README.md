@@ -2,40 +2,52 @@
 
 Windows上でNI DAQから音を提示し、行動カメラの映像とカメラマイクを連続録画する。瞳孔AVIとフレーム時刻CSVは従来の別系統で収録し、終了後にセッションIDを対応づける。取得・同期には Python、NI-DAQmx、FFmpeg／FFprobe を使う。
 
-## 準備と実測校正
+## 準備と設定
 
-NI-DAQmxドライバを導入し、`ffmpeg` と `ffprobe` をPATHに通す。このディレクトリで PowerShell を開き、`uv sync` を実行する。行動カメラの映像とマイクを間違えないよう、機器名は `ffmpeg -hide_banner -list_devices true -f dshow -i dummy` で確認できる。既定は `Innomaker-U20CAM-1080PD&N-S1` と `Microphone (USB Audio)`。実行時に `--video-device`、`--audio-device`、`--ffmpeg`、`--ffprobe` で変更できる。
+NI-DAQmxドライバを導入し、`ffmpeg`、`ffprobe`、ライブ表示用の `ffplay` をPATHに通す。このディレクトリで PowerShell を開き、`uv sync` を実行する。提示時間やブロック数、DAQ、カメラ、出力電圧は `experiment.yaml` に設定する。別の設定ファイルを使う場合は `--config <YAML>` を指定する。行動カメラとマイクの機器名は `ffmpeg -hide_banner -list_devices true -f dshow -i dummy` で確認できる。
 
-1. 同梱の `stimuli/` から標準音3本と逸脱音1本を選ぶ。下のファイル名はコマンド例。目標SPLとピーク電圧上限には装置と実験条件に合う値を入力する。
-2. 校正済み測定マイクを耳位置に置き、`calibrate` を実行する。入力したゲインで各WAVの100 ms音を1秒間隔で3回提示する。無音を除く100 ms区間の実測RMS SPLを入力する。目標との差が±0.5 dB以内になるまで同じ音を測り直し、4音がそろったらJSONを保存する。測定系とスピーカー・音量設定を変更したときは再校正する。
+## 校正なしのパイロット
+
+`experiment.yaml` の `pilot.amplitude_multiplier` で刺激音8種の振幅を一律に調整する。項目を省略すると `1.0`（等倍）になる。`pilot.peak_v: 0.05` で倍率を `2.0` にすると、8音のうち最大のDAQ出力は **0.10 Vpeak** になる。`pilot.peak_v` と倍率の積が 10 Vpeak を超える設定はエラーになる。同期クリックの電圧は `pilot.sync_peak_v` に0より大きく `pilot.peak_v` 以下の値を指定でき、`null` の場合は倍率を掛ける前の `pilot.peak_v` を使う。
 
 ```powershell
-$stimuli = @('--standard', 'con_M3.wav', 'con_P4.wav', 'con_P5.wav', '--deviant', 'dis_M2.wav')
-$target = Read-Host '実験で指定する目標SPL (dB)'
-$ceiling = Read-Host '機器で確認したピーク電圧上限 (V)'
-uv run kuriaki calibrate @stimuli --target-spl-db $target --max-peak-v $ceiling --output calibration.json
-uv run kuriaki check @stimuli --target-spl-db $target --calibration calibration.json
+uv run kuriaki check --pilot
+uv run kuriaki preview --pilot
+uv run kuriaki run --pilot --rat-id PILOT001
 ```
 
-`check` は実機を使わずに、WAVの形式・ハッシュ、4音の出力電圧、校正との一致、試行数と公称時間を確認する。DAQの既定チャンネルは `Dev1/ao0`。変更時は `--daq-channel` を校正、検証、本収録のすべてに指定する。
+`check` は機器なしで倍率適用後のピーク電圧と抽選結果を確認する。`preview` は録画と同期のあと、8音を1回ずつ提示する。`run` はYAMLの馴化・ブロック設定で実験全体を行う。行動録画と照明点滅の確認手順は下の収録手順と共通。パイロットの記録は `output/pilots/` の下に保存し、`pilot_output.json` に振幅倍率、共通ゲイン、WAVごとのピーク電圧を残す。
+
+## 実測校正を使う収録
+
+1. 同梱の `stimuli/stim_list.csv` に載っている8音が、標準音と逸脱音の共通候補になる。YAMLの `calibrated` に目標SPL、ピーク電圧上限、同期クリックの電圧を入力する。
+2. 校正済み測定マイクを耳位置に置き、`calibrate` を実行する。入力したゲインで各WAVの100 ms音を1秒間隔で3回提示する。無音を除く100 ms区間の実測RMS SPLを入力する。目標との差が±0.5 dB以内になるまで同じ音を測り直し、8音がそろったらJSONを保存する。測定系とスピーカー・音量設定を変更したときは再校正する。
+
+```powershell
+uv run kuriaki calibrate
+uv run kuriaki check
+```
+
+`check` は実機を使わずに、候補8音のWAV形式・ハッシュ、出力電圧、校正との一致を確認し、試行数、公称時間、各ブロックで選んだWAVを表示する。同じYAMLと `--seed` を `run` に渡すと、その提示計画で実行できる。
 
 ## 収録
 
 先に瞳孔カメラを録画状態にする。同期クリックのピーク電圧は、行動マイクに明瞭に記録できる値を事前の試験で決める。本収録は対話可能なWindowsターミナルから起動する。
 
 ```powershell
-$syncPeak = Read-Host '事前に確認した同期クリックのピーク電圧 (V)'
-uv run kuriaki run @stimuli --target-spl-db $target --calibration calibration.json --rat-id RAT001 --sync-peak-v $syncPeak
+uv run kuriaki run --rat-id RAT001
 ```
 
-1. 表示されたセッションIDを瞳孔撮影の記録にも残す。行動録画が安定すると、マイクに同期クリック7回を記録する。
-2. プロンプトに従い、両カメラに映る追加照明を3回ON/OFFする。照明が元の状態に戻ったら Enter を押す。Escはこの確認中のキャンセルに使える。実験中は Ctrl+C で停止できる。
-3. 無音の馴化300秒の後に、標準音を各30回、逸脱音を10回含むブロックを5回提示する。音は100 ms、音後の無音は1.65秒。各ブロックの前後は5秒ずつ無音、ブロック間休止は4回で各60秒。馴化開始から終了までの公称時間は1,465秒。
+1. 表示されたセッションIDを瞳孔撮影の記録にも残す。行動カメラの録画開始時に、FFplayのライブ表示ウィンドウが開く。行動録画が安定すると、マイクに同期クリック7回を記録する。
+2. プロンプトに従い、両カメラに映る追加照明を3回ON/OFFする。照明が元の状態に戻ったらターミナルに戻り、Enter を押す。Escはこの確認中のキャンセルに使える。実験中はターミナルの Ctrl+C で停止できる。
+3. 既定のYAMLでは、無音の馴化300秒の後に5ブロックを提示する。各ブロックでは8音から異なる4音を独立に抽選し、標準音3種を各30回、逸脱音1種を10回提示する。ブロック間で組み合わせが偶然一致することもある。音は100 ms、音後の無音は1.65秒。各ブロックの前後は5秒ずつ無音、ブロック間休止は4回で各60秒。馴化開始から終了までの公称時間は1,465秒。
 4. プログラムが行動MKVを確定して終了したら、瞳孔カメラを止めてAVIとフレーム時刻CSVを保存する。
+
+ライブ表示とMKV録画は同じ行動カメラ入力を使う。表示ウィンドウを閉じたあとも録画は続く。`preview` と `run` の両方で表示が開き、`experiment.yaml` の `camera.live_preview: false` でオフにできる。FFplayを起動できない場合は、ターミナルに通知して録画を続ける。
 
 USB-6361のオンボードクロックでは、192 kHzの要求に対して約191,938.58 Hzが設定される。サンプル数は固定し、`events.csv` の時刻換算にはDAQが返したレートを使う。この機材での馴化開始から終了までの見込みは約1,465.47秒。`mono_ns` はDAQ開始呼び出しとサンプル位置からの推定時刻で、`start_span_ns` は開始呼び出しの幅を示す。
 
-`output/<session-id>/` に行動MKV、`events.csv`、`session.json`、`trial_plan.csv`、`calibration.json` とFFmpegログが残る。プログラムは収録中に映像フレーム数とファイルの進行を監視し、終了時に映像・音声ストリームを検査する。予定表はDAQに送る全試行を表し、`events.csv` は開始・終了をDAQで確認できた区間を表す。`sync` と `experiment` のサンプル位置はそれぞれ0から始まる。既定では各セッションに新しいシードを発行し、再現試験には `--seed` を指定できる。
+`output/<session-id>/` に行動MKV、`events.csv`、`session.json`、`trial_plan.csv`、`calibration.json` とFFmpegログが残る。プログラムは収録中に映像フレーム数とファイルの進行を監視し、終了時に映像・音声ストリームを検査する。`session.json` の `block_stimuli` に全ブロックの割り当てを、予定表と `events.csv` に試行ごとのWAV名を記録する。予定表はDAQに送る全試行を表し、イベントは開始・終了をDAQで確認できた区間を表す。`sync` と `experiment` のサンプル位置はそれぞれ0から始まる。既定では各セッションに新しいシードを発行する。
 
 ## 瞳孔データを時刻で合わせる
 
@@ -56,10 +68,10 @@ uv run kuriaki align --session "output/$session" --pupil-video pupil.avi --pupil
 uv run python -m unittest discover -s tests -v
 ```
 
-初回の実験前に、`preview` で同期後に校正済みの4音を1回ずつ、約7秒かけて提示する。実測校正済みの音が行動動画の音声に入り、3回の照明点滅が両動画に映ることを確認する。試験記録は `output/previews/` に保存する。
+初回の実験前に、`preview` で同期後に校正済みの候補8音を1回ずつ、約14秒かけて提示する。実測校正済みの音が行動動画の音声に入り、3回の照明点滅が両動画に映ることを確認する。試験記録は `output/previews/` に保存する。
 
 ```powershell
-uv run kuriaki preview @stimuli --target-spl-db $target --calibration calibration.json --sync-peak-v $syncPeak
+uv run kuriaki preview
 ```
 
 通し試験で全500音と両動画が対応すること、途中停止時にも回収したMKVとCSVを開けることを確認する。

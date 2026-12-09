@@ -1,0 +1,33 @@
+# stimulus_dir, output_root and calibrated.file are relative to this file.
+stimulus_dir: stimuli
+output_root: output
+daq_channel: Dev1/ao0
+
+camera:
+  video_device: Innomaker-U20CAM-1080PD&N-S1
+  audio_device: Microphone (USB Audio)
+  ffmpeg: ffmpeg
+  ffprobe: ffprobe
+  live_preview: true
+  ffplay: ffplay
+
+timing:
+  blocks: 5
+  habituation_s: 300
+  isi_s: 1.65
+  block_lead_s: 5
+  block_tail_s: 5
+  inter_block_s: 60
+
+pilot:
+  peak_v: 0.05
+  amplitude_multiplier: 10.0
+  # null uses peak_v, before the stimulus multiplier is applied.
+  sync_peak_v: null
+
+calibrated:
+  file: calibration.json
+  target_spl_db: null
+  max_peak_v: null
+  tolerance_db: 0.5
+  sync_peak_v: null

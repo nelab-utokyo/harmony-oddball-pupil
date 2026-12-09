@@ -147,7 +147,7 @@ def joined_trial_samples(mapped: dict[int, int], diameters: dict[int, float], tr
                **{key: trial[key] for key in ('trial', 'block', 'trial_in_block', 'role', 'wav')}}
 
 
-def align(args) -> None:
+def align(args, *, ffmpeg: str, ffprobe: str) -> None:
     session = args.session
     metadata = json.loads((session / 'session.json').read_text(encoding='utf8'))
     video = session / metadata['behavior_video']
@@ -163,17 +163,17 @@ def align(args) -> None:
     start, stop = args.click_search_s
     if not 0 <= start < stop <= 120:
         raise ValueError('Click search interval must be within the first 120 seconds')
-    audio = read_audio(args.ffmpeg, video, stop)
+    audio = read_audio(ffmpeg, video, stop)
     click_s, hits = find_click_train(audio[round(start * AUDIO_RATE):], rate)
     click_s += round(start * AUDIO_RATE) / AUDIO_RATE
-    behavior_frames = video_frame_times(args.ffprobe, video, max(args.behavior_light_frames))
+    behavior_frames = video_frame_times(ffprobe, video, max(args.behavior_light_frames))
     pupil = frame_csv(args.pupil_times, 'time_s')
     pupil_stamps = list(pupil.values())
     if any(a >= b for a, b in zip(pupil_stamps, pupil_stamps[1:])):
         raise ValueError('Pupil frame times must be strictly increasing')
     if any(frame not in pupil for frame in args.pupil_light_frames):
         raise ValueError('Each pupil light frame must exist in the pupil time CSV')
-    verify_pupil_frames(args.ffprobe, args.pupil_video, pupil)
+    verify_pupil_frames(ffprobe, args.pupil_video, pupil)
     try:
         offset, residual = light_offset([behavior_frames[frame] for frame in args.behavior_light_frames],
                                         [pupil[frame] for frame in args.pupil_light_frames])
