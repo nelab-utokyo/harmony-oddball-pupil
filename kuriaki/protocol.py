@@ -59,14 +59,22 @@ class Stimulus:
     samples: np.ndarray
 
 
-def build_plan(seed: int, names: list[str], timing: Timing) -> list[Segment]:
-    if len(names) != STIMULUS_COUNT or len({name.casefold() for name in names}) != STIMULUS_COUNT:
+def build_plan(seed: int, stimulus_classes: dict[str, str], timing: Timing) -> list[Segment]:
+    if (len(stimulus_classes) != STIMULUS_COUNT
+            or len({name.casefold() for name in stimulus_classes}) != STIMULUS_COUNT):
         raise ValueError(f'Expected {STIMULUS_COUNT} distinct stimulus WAVs')
-    candidates = sorted(names)
+    class_pairs = (('con', 'dis'), ('dis', 'con'))
+    candidates = {category: sorted(name for name, value in stimulus_classes.items() if value == category)
+                  for category in class_pairs[0]}
+    standard_count = len(ROLES) - 1
+    if any(len(pool) < standard_count for pool in candidates.values()):
+        raise ValueError(f'Expected at least {standard_count} WAVs in each of the con and dis classes')
     rng = random.Random(seed)
     plan = [Segment('habituation', timing.habituation_samples)] if timing.habituation_samples else []
     for block in range(1, timing.blocks + 1):
-        block_wavs = rng.sample(candidates, len(ROLES))
+        standard_class, deviant_class = rng.choice(class_pairs)
+        block_wavs = rng.sample(candidates[standard_class], standard_count)
+        block_wavs.append(rng.choice(candidates[deviant_class]))
         gaps = list(rng.choice(SPACINGS))
         rng.shuffle(gaps)
         standards = [0] * 30 + [1] * 30 + [2] * 30

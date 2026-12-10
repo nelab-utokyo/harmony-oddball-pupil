@@ -47,17 +47,22 @@ def parser() -> argparse.ArgumentParser:
 def load_stimuli(directory):
     manifest = directory / 'stim_list.csv'
     with manifest.open(encoding='utf-8-sig', newline='') as file:
-        rows = csv.DictReader(file)
-        if 'file' not in (rows.fieldnames or []):
-            raise ValueError(f'{manifest}: missing file column')
-        names = [row['file'] for row in rows]
+        reader = csv.DictReader(file)
+        if not {'file', 'class'}.issubset(reader.fieldnames or []):
+            raise ValueError(f'{manifest}: expected file and class columns')
+        rows = list(reader)
+    names = [row['file'] for row in rows]
     if (len(names) != STIMULUS_COUNT or any(not name or Path(name).name != name for name in names)
             or len({name.casefold() for name in names}) != STIMULUS_COUNT):
         raise ValueError(f'{manifest}: expected {STIMULUS_COUNT} distinct WAV filenames')
+    stimulus_classes = {row['file']: row['class'] for row in rows}
+    for name, category in stimulus_classes.items():
+        if category not in ('con', 'dis', 'oct'):
+            raise ValueError(f'{manifest}: {name} must have class con, dis or oct')
     stimuli = [load_stimulus(directory / name) for name in names]
     if len({item.sha256 for item in stimuli}) != STIMULUS_COUNT:
         raise ValueError(f'{manifest}: candidate WAV contents must be distinct')
-    return stimuli
+    return stimuli, stimulus_classes
 
 
 def calibrate(config, stimuli):
@@ -110,7 +115,7 @@ def main() -> int:
                 raise ValueError('Light frame indices must be zero-based and nonnegative')
             align(args, ffmpeg=config.camera['ffmpeg'], ffprobe=config.camera['ffprobe'])
             return 0
-        stimuli = load_stimuli(config.stimulus_dir)
+        stimuli, stimulus_classes = load_stimuli(config.stimulus_dir)
         if args.command == 'calibrate':
             calibrate(config, stimuli)
             return 0
@@ -131,7 +136,7 @@ def main() -> int:
             sync_peak = number(config.calibrated.get('sync_peak_v'), 'calibrated.sync_peak_v', maximum=ceiling)
         seed = secrets.randbits(63) if args.seed is None else args.seed
         if args.command == 'check':
-            plan = build_plan(seed, list(output), config.timing)
+            plan = build_plan(seed, stimulus_classes, config.timing)
             if args.pilot:
                 print(f'Pilot stimulus output: {levels["max_peak_v"]:g} V peak '
                       f'(amplitude multiplier {levels["amplitude_multiplier"]:g}); no SPL calibration')
@@ -152,7 +157,7 @@ def main() -> int:
         if preview:
             root = root / 'previews'
         run_session(root, rat_id, config.daq_channel, camera, seed, output, levels,
-                    timing=config.timing, preview=preview, pilot=args.pilot)
+                    stimulus_classes=stimulus_classes, timing=config.timing, preview=preview, pilot=args.pilot)
         return 0
     except KeyboardInterrupt:
         print('Stopped.', file=sys.stderr)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from kuriaki.__main__ import load_stimuli
 from kuriaki.config import load_config
 from kuriaki.hardware import Recorder, output_chunks, verify_recording
 from kuriaki.preview import live_camera_preview
@@ -76,6 +77,8 @@ class RecordingTest(unittest.TestCase):
 
     def test_success_and_device_failure_keep_recording_and_confirmed_events(self):
         timing = load_config(Path('experiment.yaml')).timing
+        _, stimulus_classes = load_stimuli(Path('stimuli'))
+        waves = {name: np.zeros(19200) for name in stimulus_classes}
         for failed, preview, pilot in ((False, False, False), (True, False, False),
                                        (False, True, False), (False, True, True)):
             with self.subTest(failed=failed, preview=preview, pilot=pilot), tempfile.TemporaryDirectory() as tmp:
@@ -96,18 +99,18 @@ class RecordingTest(unittest.TestCase):
                 with patch('kuriaki.session.Recorder', side_effect=capture), patch('kuriaki.session.play', play), \
                         patch('kuriaki.session.wait_for_light_confirmation'), \
                         patch('kuriaki.session.verify_recording', return_value={}):
-                    waves = {f'{n}.wav': np.zeros(19200) for n in range(8)}
                     args = (Path(tmp), 'RAT01', 'Dev1/ao0', camera, 123, waves, {})
                     if failed:
                         with self.assertRaisesRegex(RuntimeError, 'DAQ disconnected'):
-                            run_session(*args, timing=timing)
+                            run_session(*args, stimulus_classes=stimulus_classes, timing=timing)
                     else:
-                        run_session(*args, timing=timing, preview=preview, pilot=pilot)
+                        run_session(*args, stimulus_classes=stimulus_classes, timing=timing, preview=preview, pilot=pilot)
                 session = next(Path(tmp).iterdir())
                 meta = json.loads((session / 'session.json').read_text(encoding='utf8'))
                 self.assertEqual(meta['status'], 'failed' if failed else 'completed')
                 self.assertEqual(meta['mode'], 'preview' if preview else 'experiment')
                 self.assertEqual(meta['level_mode'], 'pilot' if pilot else 'calibrated')
+                self.assertEqual('oct_P8.wav' in meta['stimulus_candidates'], preview)
                 self.assertTrue((session / ('pilot_output.json' if pilot else 'calibration.json')).is_file())
                 if pilot:
                     self.assertFalse((session / 'calibration.json').exists())

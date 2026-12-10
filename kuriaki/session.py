@@ -66,19 +66,21 @@ def write_plan(path: Path, plan: list[Segment]) -> None:
                                  'offset_sample': index + segment.samples})
 
 
-def run_session(root, rat_id, channel, camera, seed, waveforms, levels, *, timing, preview=False, pilot=False) -> Path:
+def run_session(root, rat_id, channel, camera, seed, waveforms, levels, *, stimulus_classes, timing,
+                preview=False, pilot=False) -> Path:
+    if preview:
+        names = sorted(waveforms)
+        plan = [segment for index, name in enumerate(names, 1) for segment in (
+            Segment('tone', TONE_SAMPLES, 1, index, wav=name), Segment('isi', timing.isi_samples, 1, index),
+        )]
+    else:
+        plan = build_plan(seed, stimulus_classes, timing)
+        names = sorted(name for name, category in stimulus_classes.items() if category != 'oct')
     created = datetime.now(timezone.utc)
     session_id = f'{created:%Y%m%dT%H%M%S_%fZ}'
     directory = root / session_id
     directory.mkdir(parents=True, exist_ok=False)
     output = directory / f'{session_id}_behavior.mkv'
-    names = sorted(waveforms)
-    if preview:
-        plan = [segment for index, name in enumerate(names, 1) for segment in (
-            Segment('tone', TONE_SAMPLES, 1, index, wav=name), Segment('isi', timing.isi_samples, 1, index),
-        )]
-    else:
-        plan = build_plan(seed, names, timing)
     level_key = 'pilot_output' if pilot else 'calibration'
     level_file = f'{level_key}.json'
     metadata = {'session_id': session_id, 'rat_id': rat_id, 'created_utc': created.isoformat(),

@@ -16,14 +16,16 @@ from kuriaki.config import load_config
 from kuriaki.protocol import Timing, build_plan, load_stimulus, validate_calibration
 
 
-WAVS = [f'{i}.wav' for i in range(8)]
+STIMULUS_CLASSES = {'con_M3.wav': 'con', 'con_M6.wav': 'con', 'con_P4.wav': 'con', 'con_P5.wav': 'con',
+                    'dis_M2.wav': 'dis', 'dis_m3.wav': 'dis', 'dis_m6.wav': 'dis', 'oct_P8.wav': 'oct'}
 MATLAB_TIMING = Timing(5, 57_600_000, 316_800, 960_000, 960_000, 11_520_000)
 
 
 class ExperimentTest(unittest.TestCase):
     def test_pilot_runs_without_calibration_at_specified_peak(self):
         directory = Path('stimuli').resolve()
-        stimuli = load_stimuli(directory)
+        stimuli, classes = load_stimuli(directory)
+        self.assertEqual(classes, STIMULUS_CLASSES)
         setup = yaml.safe_load(Path('experiment.yaml').read_text(encoding='utf8'))
         setup['stimulus_dir'] = str(directory)
         setup['pilot'] = {'peak_v': 0.05, 'sync_peak_v': None}
@@ -83,7 +85,7 @@ class ExperimentTest(unittest.TestCase):
             path = Path(tmp) / 'custom.yaml'
             path.write_text(yaml.safe_dump(setup), encoding='utf8')
             config = load_config(path)
-            plan = build_plan(92, WAVS, config.timing)
+            plan = build_plan(92, STIMULUS_CLASSES, config.timing)
         self.assertEqual(plan[0].samples, 576_000)
         self.assertEqual(plan[1].phase, 'tone')
         self.assertEqual(sum(segment.phase == 'tone' for segment in plan), 200)
@@ -92,9 +94,10 @@ class ExperimentTest(unittest.TestCase):
         setup = yaml.safe_load(Path('experiment.yaml').read_text(encoding='utf8'))
         setup['stimulus_dir'] = str(Path('stimuli').resolve())
         setup['calibrated'].update(target_spl_db=65, max_peak_v=0.5)
+        stimuli, _ = load_stimuli(Path('stimuli'))
         profile = {'target_spl_db': 65, 'max_peak_v': 0.5, 'daq_channel': 'Dev1/ao0', 'stimuli': {
             item.name: {'sha256': item.sha256, 'measured_spl_db': 65, 'volts_per_full_scale': 0.1}
-            for item in load_stimuli(Path('stimuli'))
+            for item in stimuli
         }}
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / 'settings.yaml'
@@ -107,9 +110,9 @@ class ExperimentTest(unittest.TestCase):
 
     def test_matlab_block_structure_and_total_duration(self):
         timing = MATLAB_TIMING
-        plan = build_plan(92, WAVS, timing)
-        self.assertEqual(plan, build_plan(92, WAVS, timing))
-        self.assertNotEqual(plan, build_plan(93, WAVS, timing))
+        plan = build_plan(92, STIMULUS_CLASSES, timing)
+        self.assertEqual(plan, build_plan(92, STIMULUS_CLASSES, timing))
+        self.assertNotEqual(plan, build_plan(93, STIMULUS_CLASSES, timing))
         self.assertEqual(sum(segment.samples for segment in plan), 281_280_000)
         self.assertEqual((plan[0].phase, plan[0].samples), ('habituation', 57_600_000))
         self.assertEqual(sum(segment.phase == 'rest' for segment in plan), 4)
@@ -126,7 +129,7 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(Counter(seg.role for _, seg in current), {0: 30, 1: 30, 2: 30, 3: 10})
             actual_wavs = Counter(seg.wav for _, seg in current)
             self.assertEqual(sorted(actual_wavs.values()), [10, 30, 30, 30])
-            self.assertLessEqual(set(actual_wavs), set(WAVS))
+            self.assertLessEqual(set(actual_wavs), set(STIMULUS_CLASSES))
             self.assertTrue(all(len({seg.wav for _, seg in current if seg.role == role}) == 1 for role in range(4)))
             self.assertEqual({b[0] - a[0] for a, b in zip(current, current[1:])}, {336_000})
             self.assertEqual([seg.trial_in_block for _, seg in current], list(range(1, 101)))
@@ -141,13 +144,26 @@ class ExperimentTest(unittest.TestCase):
     def test_blocks_can_draw_different_or_repeated_combinations(self):
         timing = MATLAB_TIMING
         observed = set()
+        observed_pairs = set()
+        consonant_trios = set()
         for seed in range(64):
-            plan = build_plan(seed, WAVS, timing)
+            plan = build_plan(seed, STIMULUS_CLASSES, timing)
             combinations = {(
                 frozenset(seg.wav for seg in plan if seg.block == block and seg.role in (0, 1, 2)),
                 next(seg.wav for seg in plan if seg.block == block and seg.role == 3),
             ) for block in range(1, 6)}
+            for standards, deviant in combinations:
+                self.assertEqual(len(standards), 3)
+                standard_classes = {STIMULUS_CLASSES[wav] for wav in standards}
+                self.assertEqual(len(standard_classes), 1)
+                pair = (standard_classes.pop(), STIMULUS_CLASSES[deviant])
+                self.assertIn(pair, {('con', 'dis'), ('dis', 'con')})
+                observed_pairs.add(pair)
+                if pair[0] == 'con':
+                    consonant_trios.add(standards)
             observed.add(len(combinations))
+        self.assertEqual(observed_pairs, {('con', 'dis'), ('dis', 'con')})
+        self.assertEqual(len(consonant_trios), 4)
         self.assertIn(5, observed)
         self.assertIn(4, observed)
 
